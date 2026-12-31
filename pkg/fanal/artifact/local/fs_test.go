@@ -2711,3 +2711,40 @@ func TestArtifact_Inspect_AnalyzeErrorNotMasked(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "429 Too Many Requests")
 }
+
+// TestArtifact_Inspect_TerraformSymlink is a regression test for #7456:
+// a symlinked variables.tf must be available when Terraform files are evaluated.
+func TestArtifact_Inspect_TerraformSymlink(t *testing.T) {
+	root := t.TempDir()
+	shared := t.TempDir()
+
+	require.NoError(t, os.WriteFile(filepath.Join(shared, "variables.tf"),
+		[]byte(`variable "bucket_name" { default = "safe" }`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "main.tf"),
+		[]byte(`resource "aws_s3_bucket" "example" {
+  bucket = var.bucket_name
+}`), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(shared, "variables.tf"),
+		filepath.Join(root, "variables.tf")))
+
+	c := cache.NewMemoryCache()
+	a, err := NewArtifact(root, c, walker.NewFS(), artifact.Option{
+		MisconfScannerOption: misconf.ScannerOption{
+			DisableEmbeddedPolicies: true,
+			Namespaces:              []string{"user"},
+			PolicyPaths:             []string{"./testdata/misconfig/terraform/rego"},
+		},
+	})
+	require.NoError(t, err)
+
+	ref, err := a.Inspect(t.Context())
+	require.NoError(t, err)
+	require.Len(t, ref.BlobIDs, 1)
+
+	blob, err := c.GetBlob(t.Context(), ref.BlobIDs[0])
+	require.NoError(t, err)
+	require.Len(t, blob.Misconfigurations, 1)
+	assert.Equal(t, "main.tf", blob.Misconfigurations[0].FilePath)
+	assert.Empty(t, blob.Misconfigurations[0].Failures)
+	assert.NotEmpty(t, blob.Misconfigurations[0].Successes)
+}
