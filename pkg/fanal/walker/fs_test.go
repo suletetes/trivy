@@ -189,3 +189,52 @@ func TestFS_BuildSkipPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestFS_Walk_Symlinks(t *testing.T) {
+	root := t.TempDir()
+	shared := t.TempDir()
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "main.tf"), []byte("main"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(shared, "variables.tf"), []byte("variables"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(shared, "variables.tf"), filepath.Join(root, "variables.tf")))
+	require.NoError(t, os.Symlink(filepath.Join(shared, "broken.tf"), filepath.Join(root, "broken.tf")))
+	require.NoError(t, os.Symlink(shared, filepath.Join(root, "shared-link")))
+
+	tests := []struct {
+		name      string
+		skipFiles []string
+		want      []string
+	}{
+		{
+			name: "follow symlink to a regular file",
+			want: []string{"main.tf", "variables.tf"},
+		},
+		{
+			name:      "skip symlink file",
+			skipFiles: []string{"variables.tf"},
+			want:      []string{"main.tf"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			err := walker.NewFS().Walk(root, walker.Option{SkipFiles: tt.skipFiles},
+				func(filePath string, info os.FileInfo, opener analyzer.Opener) error {
+					assert.True(t, info.Mode().IsRegular(), filePath)
+					got = append(got, filePath)
+					if filePath == "variables.tf" {
+						f, err := opener()
+						require.NoError(t, err)
+						defer f.Close()
+						b, err := io.ReadAll(f)
+						require.NoError(t, err)
+						assert.Equal(t, "variables", string(b))
+					}
+					return nil
+				})
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want, got)
+		})
+	}
+}
