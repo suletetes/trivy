@@ -51,6 +51,8 @@ func (w *FS) WalkDirFunc(root string, fn WalkFunc, opt Option) fs.WalkDirFunc {
 		}
 		relPath = filepath.ToSlash(relPath)
 
+		var info os.FileInfo
+
 		// Skip unnecessary files
 		switch {
 		case d.IsDir():
@@ -58,15 +60,26 @@ func (w *FS) WalkDirFunc(root string, fn WalkFunc, opt Option) fs.WalkDirFunc {
 				return filepath.SkipDir
 			}
 			return nil
-		case !d.Type().IsRegular():
-			return nil
 		case utils.SkipPath(relPath, opt.SkipFiles):
+			return nil
+		case d.Type()&fs.ModeSymlink != 0:
+			// Follow symlinks that resolve to regular files so shared config files
+			// such as a symlinked variables.tf can be analyzed. Symlinks to
+			// directories are skipped to avoid cycles and repeated walks.
+			var statErr error
+			info, statErr = os.Stat(filePath)
+			if statErr != nil || !info.Mode().IsRegular() {
+				return nil
+			}
+		case !d.Type().IsRegular():
 			return nil
 		}
 
-		info, err := d.Info()
-		if err != nil {
-			return xerrors.Errorf("file info error: %w", err)
+		if info == nil {
+			info, err = d.Info()
+			if err != nil {
+				return xerrors.Errorf("file info error: %w", err)
+			}
 		}
 
 		if err = fn(relPath, info, fileOpener(filePath)); err != nil {
